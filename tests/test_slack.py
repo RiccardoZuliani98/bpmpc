@@ -67,3 +67,25 @@ def test_slack_addition():
     assert s_sum.rows == (1, 0, 0, 1, 1)
     assert s_sum.w_quad == (1.0, 2.0, 2.0)
     assert s_sum.slack_indices == (0, 3, 4)
+
+def test_nonneg_default_and_broadcast():
+    s = SlackSpec.slack_all(3, w_quad=10.0)
+    assert s.nonneg == (True, True, True) and s.n_nonneg == 3
+    s = SlackSpec.slack_rows(4, rows=[0, 2], w_quad=1.0, nonneg=False)
+    assert s.nonneg == (False, False) and s.n_nonneg == 0
+    s = SlackSpec.slack_rows(4, rows=[0, 2], w_quad=1.0, w_lin=[0.5, 0.0], nonneg=[True, False])
+    assert s.nonneg == (True, False) and s.n_nonneg == 1
+
+
+def test_nonneg_requires_pure_quadratic_penalty():
+    with pytest.raises(ValueError):
+        SlackSpec.slack_all(2, w_quad=1.0, w_lin=0.5, nonneg=False)
+    with pytest.raises(ValueError):
+        SlackSpec.slack_all(2, w_quad=0.0, w_lin=0.0, nonneg=False)
+    with pytest.raises(ValueError):
+        SlackSpec.slack_all(2, w_quad=1.0, nonneg=[False])
+
+
+def test_nonneg_add():
+    s = SlackSpec.slack_all(2, w_quad=1.0, nonneg=False) + SlackSpec.slack_none(1) + SlackSpec.slack_all(1, w_quad=1.0)
+    assert s.nonneg == (False, False, True) and s.n_nonneg == 1

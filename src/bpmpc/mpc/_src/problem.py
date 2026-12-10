@@ -116,7 +116,8 @@ class MPCSolver(NamedTuple):
     n_eq : int
         The total number of equality constraints.
     n_ineq : int
-        The total number of inequality constraints (including non-negativity bounds for slacks).
+        The total number of inequality constraints (including the non-negativity bounds of the slacks
+        that have one, see ``SlackSpec.nonneg``).
     mode : SparseMode
         The assembly mode used ('dense' or 'sparse').
     all_vars : Dict[str, Variable]
@@ -221,9 +222,10 @@ class MPCProblem:
         
         # ``n_ineq_user`` counts rows coming from user constraints only.
         # ``n_ineq`` (public) additionally includes one non-negativity
-        # row per slack variable (``s_i >= 0``).
-        self.n_eq, self._n_ineq_user, n_slack = _constraint_dims(constraints)
-        self.n_ineq = self._n_ineq_user + n_slack
+        # row per slack variable that has one (``s_i >= 0``, see
+        # ``SlackSpec.nonneg``).
+        self.n_eq, self._n_ineq_user, n_slack, n_nonneg = _constraint_dims(constraints)
+        self.n_ineq = self._n_ineq_user + n_nonneg
         self.n_dec  = self.n_var + n_slack
 
         # --- Decompose and partition ---
@@ -571,9 +573,10 @@ def _infer_n_var(
 
 def _constraint_dims(
     constraints: Sequence[Constraint],
-) -> Tuple[int, int, int]:
-    """Calculates the total row counts for equalities, inequalities, and slack variables."""
-    n_eq = n_ineq = total_slack = 0
+) -> Tuple[int, int, int, int]:
+    """Calculates the total row counts for equalities, inequalities, slack variables, and slack
+    non-negativity rows."""
+    n_eq = n_ineq = total_slack = total_nonneg = 0
     for cst in constraints:
         if cst.is_equality:
             n_eq += cst.n_cst
@@ -581,7 +584,8 @@ def _constraint_dims(
             n_ineq += cst.n_cst
             if cst.slack is not None:
                 total_slack += cst.slack.n_slack
-    return n_eq, n_ineq, total_slack
+                total_nonneg += cst.slack.n_nonneg
+    return n_eq, n_ineq, total_slack, total_nonneg
 
 
 # ======================================================================
@@ -860,14 +864,16 @@ def _extract_partitions(
             parsed_array = slack_names_cache[name]
             
             # Map each individual slack non-negativity bound to a 1D slice
-            for offset, s_detail in enumerate(parsed_array):
+            # (only the slacks that have one, see ``SlackSpec.nonneg``)
+            details = [d for d, nn in zip(parsed_array, cst.slack.nonneg) if nn]
+            for offset, s_detail in enumerate(details):
                 slack_bound_name = f"slack_nonneg_{name}_{s_detail}"
                 ineq_mapping[slack_bound_name] = slice(
                     current_slack_ineq_row + offset, 
                     current_slack_ineq_row + offset + 1
                 )
                 
-            current_slack_ineq_row += cst.slack.n_slack
+            current_slack_ineq_row += cst.slack.n_nonneg
 
     # 4. Generate the Registry
     # Extract only the parsed variables (index 1 of the returned tuple) from the process_array_slices function

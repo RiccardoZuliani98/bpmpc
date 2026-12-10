@@ -7,6 +7,17 @@ with non-negative slack variables and what constant penalty to apply:
 
 where ``s_i >= 0`` and ``i`` runs over the ``n_slack`` slacked rows.
 
+``nonneg`` (one flag per slack, default all ``True``) tells whether the
+row ``s_i >= 0`` is added to the QP.  A slack with a purely quadratic
+penalty (``w_lin_i == 0``, ``w_quad_i > 0``) does not need it: the
+minimizer of ``0.5 * w_quad_i * s_i**2`` subject to ``g_i(x) <= s_i`` is
+``s_i = max(0, g_i(x))`` with or without it, so dropping it leaves the
+solution unchanged.  Without it, each slack appears in a single
+inequality row, so the slacked rows can never make the active
+constraints linearly dependent (with it, a row violated by less than the
+activity tolerance of a differentiator counts both rows as active, which
+turns the soft constraint into a hard one).
+
 ``rows`` is a binary mask of length ``n_cst`` (1 = slacked, 0 = hard).
 ``w_quad`` and ``w_lin`` are of length ``n_slack`` (the number of 1s
 in ``rows``), one weight per slack variable.
@@ -16,7 +27,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import Sequence, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 import jax.numpy as jnp
 from jax import Array
@@ -39,6 +50,9 @@ class SlackSpec:
         Total number of constraint rows.
     n_slack : int
         Number of slacked rows (i.e., the number of 1s in ``rows``).
+    nonneg : Tuple[bool, ...], optional
+        Whether the row ``s_i >= 0`` is added for each slack variable.
+        Length must match ``n_slack``; defaults to all ``True``.
 
     Raises
     ------
@@ -48,6 +62,10 @@ class SlackSpec:
         If ``rows`` contains values other than 0 or 1.
         If the lengths of ``w_quad`` or ``w_lin`` do not match ``n_slack``.
         If any weights in ``w_quad`` or ``w_lin`` are strictly negative.
+        If the length of ``nonneg`` does not match ``n_slack``.
+        If a slack without ``s_i >= 0`` has ``w_lin_i != 0`` or
+        ``w_quad_i == 0`` (the penalty would then reward ``s_i < 0``, or be
+        unbounded below).
     """
 
     rows:    Tuple[int, ...]
@@ -55,8 +73,13 @@ class SlackSpec:
     w_lin:   Tuple[float, ...]
     n_cst:   int
     n_slack: int
+    nonneg:  Optional[Tuple[bool, ...]] = None
 
     def __post_init__(self) -> None:
+        if self.nonneg is None:
+            object.__setattr__(self, "nonneg", (True,) * self.n_slack)
+        else:
+            object.__setattr__(self, "nonneg", tuple(bool(b) for b in self.nonneg))
         if len(self.rows) != self.n_cst:
             raise ValueError(
                 f"rows has length {len(self.rows)} but n_cst={self.n_cst}."
@@ -86,6 +109,16 @@ class SlackSpec:
                 "w_lin contains negative values; penalty weights must be "
                 "non-negative."
             )
+        if len(self.nonneg) != self.n_slack:  # type: ignore[arg-type]
+            raise ValueError(
+                f"nonneg has length {len(self.nonneg)} but n_slack={self.n_slack}."  # type: ignore[arg-type]
+            )
+        for i, (wq, wl, nn) in enumerate(zip(self.w_quad, self.w_lin, self.nonneg)):  # type: ignore[arg-type]
+            if not nn and (wl != 0.0 or wq == 0.0):
+                raise ValueError(
+                    f"Slack variable {i} has no s >= 0 row, which requires a purely "
+                    f"quadratic penalty (w_lin=0, w_quad>0); got w_quad={wq}, w_lin={wl}."
+                )
         if self.n_slack > 0:
             for i, (wq, wl) in enumerate(zip(self.w_quad, self.w_lin)):
                 if wq == 0.0 and wl == 0.0:
@@ -105,6 +138,7 @@ class SlackSpec:
         rows:   Sequence[int],
         w_quad: Union[float, Sequence[float]] = 0.0,
         w_lin:  Union[float, Sequence[float]] = 0.0,
+        nonneg: Union[bool, Sequence[bool]] = True,
     ) -> "SlackSpec":
         """Slacks specific rows of a constraint with ``n_cst`` rows.
 
@@ -120,6 +154,10 @@ class SlackSpec:
         w_lin : Union[float, Sequence[float]], default 0.0
             The linear penalty weight(s). If a scalar is provided, it is 
             broadcast to all slacked rows.
+        nonneg : Union[bool, Sequence[bool]], default True
+            Whether the row ``s_i >= 0`` is added for each slack (see the
+            module docstring). If a scalar is provided, it is broadcast to
+            all slacked rows.
 
         Returns
         -------
@@ -148,11 +186,18 @@ class SlackSpec:
 
         wq = _broadcast_weight(w_quad, n_slack, "w_quad")
         wl = _broadcast_weight(w_lin,  n_slack, "w_lin")
+        if isinstance(nonneg, (bool, int)):
+            nn = (bool(nonneg),) * n_slack
+        else:
+            nn = tuple(bool(b) for b in nonneg)
+            if len(nn) != n_slack:
+                raise ValueError(f"nonneg has length {len(nn)} but n_slack={n_slack}.")
 
         return cls(
             rows=tuple(mask),
             w_quad=wq, w_lin=wl,
             n_cst=n_cst, n_slack=n_slack,
+            nonneg=nn,
         )
 
     @classmethod
@@ -161,6 +206,7 @@ class SlackSpec:
         n_cst:  int,
         w_quad: Union[float, Sequence[float]] = 0.0,
         w_lin:  Union[float, Sequence[float]] = 0.0,
+        nonneg: Union[bool, Sequence[bool]] = True,
     ) -> "SlackSpec":
         """Slacks every row of a constraint.
 
@@ -172,13 +218,15 @@ class SlackSpec:
             The quadratic penalty weight(s).
         w_lin : Union[float, Sequence[float]], default 0.0
             The linear penalty weight(s).
+        nonneg : Union[bool, Sequence[bool]], default True
+            Whether the row ``s_i >= 0`` is added for each slack.
 
         Returns
         -------
         SlackSpec
             A `SlackSpec` with all rows configured as soft constraints.
         """
-        return cls.slack_rows(n_cst, range(n_cst), w_quad=w_quad, w_lin=w_lin)
+        return cls.slack_rows(n_cst, range(n_cst), w_quad=w_quad, w_lin=w_lin, nonneg=nonneg)
 
     @classmethod
     def slack_none(cls, n_cst: int) -> "SlackSpec":
@@ -203,6 +251,11 @@ class SlackSpec:
     def is_empty(self) -> bool:
         """bool: True if there are no slacked rows."""
         return self.n_slack == 0
+
+    @property
+    def n_nonneg(self) -> int:
+        """int: Number of slacks with a row ``s_i >= 0``."""
+        return sum(self.nonneg)  # type: ignore[arg-type]
 
     @property
     def slack_indices(self) -> Tuple[int, ...]:
@@ -246,6 +299,7 @@ class SlackSpec:
             w_lin=self.w_lin + other.w_lin,
             n_cst=self.n_cst + other.n_cst,
             n_slack=self.n_slack + other.n_slack,
+            nonneg=self.nonneg + other.nonneg,  # type: ignore[operator]
         )
 
     def __add__(self, other: "SlackSpec") -> "SlackSpec":

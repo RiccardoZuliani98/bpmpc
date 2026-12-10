@@ -227,6 +227,7 @@ class Constraint:
         rows:   Optional[Sequence[int]] = None,
         w_quad: Union[float, Sequence[float]] = 0.0,
         w_lin:  Union[float, Sequence[float]] = 0.0,
+        nonneg: Union[bool, Sequence[bool]] = True,
     ) -> "Constraint":
         """Returns a new constraint with slack variables attached.
 
@@ -239,6 +240,12 @@ class Constraint:
             The quadratic penalty weight(s).
         w_lin : Union[float, Sequence[float]], default 0.0
             The linear penalty weight(s).
+        nonneg : Union[bool, Sequence[bool]], default True
+            Whether the rows ``s_i >= 0`` are added. Without them (allowed
+            only for a purely quadratic penalty, ``w_lin = 0``,
+            ``w_quad > 0``), the solution is the same and each slack is in
+            a single row, so the slacked rows never make the active
+            constraints linearly dependent (see :class:`SlackSpec`).
 
         Returns
         -------
@@ -256,9 +263,9 @@ class Constraint:
             )
             
         if rows is None:
-            new_slack = SlackSpec.slack_all(self.n_cst, w_quad=w_quad, w_lin=w_lin)
+            new_slack = SlackSpec.slack_all(self.n_cst, w_quad=w_quad, w_lin=w_lin, nonneg=nonneg)
         else:
-            new_slack = SlackSpec.slack_rows(self.n_cst, rows, w_quad=w_quad, w_lin=w_lin)
+            new_slack = SlackSpec.slack_rows(self.n_cst, rows, w_quad=w_quad, w_lin=w_lin, nonneg=nonneg)
             
         slacked = Constraint(
             cst_type=self.cst_type,

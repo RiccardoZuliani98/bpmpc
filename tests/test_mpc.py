@@ -698,6 +698,36 @@ class TestSlackConstraints:
         np.testing.assert_allclose(x, np.array([1.0, 2.0]), atol=1e-5)
         np.testing.assert_allclose(s, 4.0, atol=1e-5)
 
+    def test_slack_without_nonneg_rows(self, mode):
+        """With a purely quadratic penalty, dropping the rows s >= 0 leaves the solution unchanged,
+        including the zero slack of an inactive soft row."""
+        n_var = 2
+        # Cost: minimize x_0^2 + x_1^2 (wants x = [0, 0])
+        cost = Cost(q_mat=lambda v: 2.0 * jnp.eye(n_var))
+        # Hard: x_0 <= 1. Soft: x_0 >= 5 (violated), x_1 <= 3 (inactive).
+        lhs = jnp.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0]])
+        rhs = jnp.array([1.0, -5.0, 3.0])
+
+        sols = {}
+        for nonneg in (True, False):
+            bounds = Constraint("inequality", lhs=lhs, rhs=rhs).add_slack(rows=[1, 2], w_quad=10.0, nonneg=nonneg)
+            problem = MPCProblem(
+                costs=[cost], constraints=[bounds],
+                outputs={"x": slice(0, 2), "s": slice(2, 4)}, mode=mode,
+            )
+            assert problem.n_dec == n_var + 2
+            assert problem.n_ineq == 3 + (2 if nonneg else 0)
+            names = problem._registries["ineq_names"]
+            assert any(str(n).startswith("slack_nonneg") for n in names) == nonneg
+            sols[nonneg] = attach_solver(problem, mode).solve({}, warmstart=None)
+
+        for nonneg, sol in sols.items():
+            # x_0 at its hard bound; the slack of x_0 >= 5 pays 0.5 * 10 * s^2 with s = 4; x_1 = 0 inside its bound.
+            # With the rows s >= 0, that of the inactive soft row is weakly active (s = 0, multiplier 0), and the
+            # interior-point solver leaves its slack at ~1e-4
+            np.testing.assert_allclose(np.array(sol["x"]["x"]), np.array([1.0, 0.0]), atol=1e-5)
+            np.testing.assert_allclose(np.array(sol["x"]["s"]), np.array([4.0, 0.0]), atol=1e-3 if nonneg else 1e-8)
+
 
 # ======================================================================
 # 6. Edge cases / validation

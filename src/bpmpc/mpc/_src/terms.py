@@ -203,8 +203,9 @@ def decompose_slacks(
 
     Slack ``j`` lives in decision column ``n_var + j``.  It adds its
     quadratic weight on the diagonal of ``P``, its linear weight to ``q``,
-    a ``-1`` in ``G`` on the inequality row it relaxes, and a ``-1`` in
-    ``G`` on its own non-negativity row ``n_ineq_user + j``.
+    a ``-1`` in ``G`` on the inequality row it relaxes, and, if it has one
+    (``SlackSpec.nonneg``), a ``-1`` in ``G`` on its own non-negativity
+    row, ``n_ineq_user + k`` for the ``k``-th slack with one.
 
     Parameters
     ----------
@@ -224,7 +225,7 @@ def decompose_slacks(
     q : np.ndarray
         Linear weights of shape ``(n_slack,)``, for ``q[n_var:]``.
     """
-    g_rows, w_quad, w_lin = [], [], []
+    g_rows, w_quad, w_lin, nonneg = [], [], [], []
     row = 0
     for cst in constraints:
         if cst.is_equality:
@@ -233,16 +234,18 @@ def decompose_slacks(
             g_rows.extend(row + i for i in cst.slack.slack_indices)
             w_quad.extend(cst.slack.w_quad)
             w_lin.extend(cst.slack.w_lin)
+            nonneg.extend(cst.slack.nonneg)
         row += cst.n_cst
 
     n_slack = len(g_rows)
     cols = n_var + np.arange(n_slack)
+    nn_cols = cols[np.asarray(nonneg, dtype=bool)]
     # Multiply by two to counteract the 0.5 imposed by the QP solver.
     P = (cols, cols, 2.0 * np.asarray(w_quad, dtype=float))
     G = (
-        np.concatenate([np.asarray(g_rows, dtype=int), n_ineq_user + np.arange(n_slack)]),
-        np.concatenate([cols, cols]),
-        -np.ones(2 * n_slack),
+        np.concatenate([np.asarray(g_rows, dtype=int), n_ineq_user + np.arange(len(nn_cols))]),
+        np.concatenate([cols, nn_cols]),
+        -np.ones(n_slack + len(nn_cols)),
     )
     return P, G, np.asarray(w_lin, dtype=float)
 
